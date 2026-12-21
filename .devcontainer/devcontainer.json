@@ -1,0 +1,31 @@
+{
+  "name": "Nexus AI Sandbox",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "forwardPorts": [7788, 3000],
+  "portsAttributes": {
+    "7788": {
+      "label": "Nexus Agent API",
+      "onAutoForward": "silent"
+    },
+    "3000": {
+      "label": "App Demo Preview",
+      "onAutoForward": "silent"
+    }
+  },
+  "containerEnv": {
+    "NEXUS_AGENT_PORT": "7788",
+    "NEXUS_PREVIEW_PORT": "3000",
+    "NEXUS_GATEWAY_URL": "https://nexus-auth-gateway.nexus-auth-gateway.workers.dev"
+  },
+  "postStartCommand": "bash .devcontainer/start-agent.sh",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "bash"
+      }
+    }
+  }
+}
