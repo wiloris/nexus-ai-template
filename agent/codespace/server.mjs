@@ -407,11 +407,13 @@ export function createAgentServer({
       {role: "user", content: prompt},
     ];
 
+    let usePollinations = true;
     try {
       for (let step = 1; step <= maxSteps; step++) {
         if (controller.signal.aborted) throw new Error("cancelled");
         state.step = step;
-        const llmRes = await fetcher(`${gatewayUrl.replace(/\/$/, "")}/v1/ai/chat/completions`, {
+        const base = gatewayUrl.replace(/\/$/, "");
+        const reqInit = {
           method: "POST",
           signal: controller.signal,
           headers: {
@@ -420,7 +422,17 @@ export function createAgentServer({
             Accept: "application/json",
           },
           body: JSON.stringify({model, messages, max_tokens: 1024}),
-        });
+        };
+        let llmRes;
+        if (usePollinations) {
+          llmRes = await fetcher(`${base}/v1/pollinations/chat/completions`, reqInit);
+          if (llmRes.status === 404 || llmRes.status === 402) {
+            usePollinations = false;
+            llmRes = await fetcher(`${base}/v1/ai/chat/completions`, reqInit);
+          }
+        } else {
+          llmRes = await fetcher(`${base}/v1/ai/chat/completions`, reqInit);
+        }
         if (!llmRes.ok) {
           throw new Error(`gateway_http_${llmRes.status}`);
         }
