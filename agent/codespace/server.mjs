@@ -820,6 +820,102 @@ export function createAgentServer({
   return server;
 }
 
+export function startReverseTunnel({
+  relayWsBase = process.env.NEXUS_RELAY_WS_URL || "ws://136-119-122-172.sslip.io",
+  codespaceName = process.env.CODESPACE_NAME || "",
+  token = process.env.GITHUB_TOKEN || "",
+  agentPort = 7788,
+  previewPort = 3000,
+} = {}) {
+  if (!relayWsBase || !codespaceName || !token) return {stop: () => {}};
+  let stopped = false;
+  let ws = null;
+  let reconnectTimer = null;
+
+  const connect = () => {
+    if (stopped) return;
+    const base = relayWsBase.replace(/\/+$/, "");
+    const url = `${base}/agent-connect?codespace=${encodeURIComponent(codespaceName)}&token=${encodeURIComponent(token)}`;
+    try {
+      ws = new WebSocket(url);
+    } catch {
+      reconnectTimer = setTimeout(connect, 2000);
+      return;
+    }
+    ws.addEventListener("open", () => {
+      console.log(`[reverse-tunnel] connected to ${base} as ${codespaceName}`);
+    });
+    ws.addEventListener("message", async (ev) => {
+      let msg;
+      try {
+        msg = JSON.parse(String(ev.data));
+      } catch {
+        return;
+      }
+      if (msg?.type !== "req" || typeof msg.id !== "string") return;
+      const targetPort = msg.target === "preview" ? previewPort : agentPort;
+      const targetPath = typeof msg.path === "string" && msg.path.startsWith("/") ? msg.path : `/${msg.path || ""}`;
+      const targetUrl = `http://127.0.0.1:${targetPort}${targetPath}`;
+      try {
+        const reqHeaders = {};
+        if (msg.headers && typeof msg.headers === "object") {
+          for (const [k, v] of Object.entries(msg.headers)) {
+            if (typeof v === "string") reqHeaders[k] = v;
+          }
+        }
+        const hasBody = msg.method !== "GET" && msg.method !== "HEAD" && typeof msg.bodyB64 === "string" && msg.bodyB64.length > 0;
+        const localRes = await fetch(targetUrl, {
+          method: msg.method || "GET",
+          headers: reqHeaders,
+          body: hasBody ? Buffer.from(msg.bodyB64, "base64") : undefined,
+          signal: AbortSignal.timeout(40_000),
+        });
+        const outHeaders = {};
+        for (const [k, v] of localRes.headers.entries()) {
+          if (["transfer-encoding", "connection", "content-length"].includes(k.toLowerCase())) continue;
+          outHeaders[k] = v;
+        }
+        const buf = Buffer.from(await localRes.arrayBuffer());
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({
+            type: "res",
+            id: msg.id,
+            status: localRes.status,
+            headers: outHeaders,
+            bodyB64: buf.toString("base64"),
+          }));
+        }
+      } catch (err) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({
+            type: "res",
+            id: msg.id,
+            status: 502,
+            headers: {"Content-Type": "application/json"},
+            bodyB64: Buffer.from(JSON.stringify({error: String(err?.message || "local_proxy_error")}), "utf8").toString("base64"),
+          }));
+        }
+      }
+    });
+    const scheduleReconnect = () => {
+      if (stopped) return;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(connect, 2000);
+    };
+    ws.addEventListener("close", scheduleReconnect);
+    ws.addEventListener("error", scheduleReconnect);
+  };
+
+  connect();
+  return {
+    stop: () => {
+      stopped = true;
+      clearTimeout(reconnectTimer);
+      try { ws?.close(); } catch {}
+    },
+  };
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const port = Number(process.env.NEXUS_AGENT_PORT) || 7788;
   const previewPort = Number(process.env.NEXUS_PREVIEW_PORT) || 3000;
@@ -831,4 +927,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   preview.listen(previewPort, "0.0.0.0", () => {
     console.log(`nexus-codespace-preview listening on 0.0.0.0:${previewPort}`);
   });
+  startReverseTunnel({agentPort: port, previewPort});
 }
