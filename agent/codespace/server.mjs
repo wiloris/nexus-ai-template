@@ -331,22 +331,26 @@ export function parseOpenCodeEvent(line) {
     const obj = JSON.parse(trimmed);
     if (!obj || typeof obj !== "object") return null;
     const part = obj.part && typeof obj.part === "object" ? obj.part : obj;
+    const sessionId = typeof obj.sessionID === "string" ? obj.sessionID
+      : (typeof obj.session_id === "string" ? obj.session_id
+        : (typeof part.sessionID === "string" ? part.sessionID : null));
     const type = obj.type || part.type || "";
     if (type === "tool_use" || part.type === "tool" || obj.tool || part.tool) {
       const toolName = String(part.tool || obj.tool || part.name || "tool");
       const input = part.state?.input || part.input || obj.input || {};
       const filePath = input.filePath || input.file_path || input.path || undefined;
       const command = input.command || undefined;
-      return {kind: "tool", action: toolName, path: filePath, command};
+      return {kind: "tool", action: toolName, path: filePath, command, sessionId};
     }
     if (type === "text" || (part.type === "text" && typeof part.text === "string")) {
       const text = typeof part.text === "string" ? part.text : (typeof obj.text === "string" ? obj.text : "");
-      if (text.trim()) return {kind: "text", text};
+      if (text.trim()) return {kind: "text", text, sessionId};
     }
     if (type === "error" || obj.error) {
       const msg = typeof obj.error === "string" ? obj.error : (obj.error?.message || obj.message || "opencode_error");
-      return {kind: "error", message: String(msg)};
+      return {kind: "error", message: String(msg), sessionId};
     }
+    if (sessionId) return {kind: "meta", sessionId};
     return null;
   } catch {
     return null;
@@ -364,11 +368,78 @@ export function createAgentServer({
   const root = path.resolve(workspaceDir);
   const sseClients = new Set();
   const events = [];
-  let state = {status: "idle", task: null, summary: null, error: null, previewPort, step: 0, engine: enableOpenCode ? "opencode" : "builtin"};
+  let state = {status: "idle", task: null, summary: null, error: null, previewPort, step: 0, engine: enableOpenCode ? "opencode" : "builtin", sessionId: null, resumable: false};
   let activeAbort = null;
   let previewDir = null;
   let resolvedOpenCodeBin = openCodeBin;
   let hasOpenCodeSession = false;
+  let persistedSessionId = null;
+  let lastTaskPrompt = null;
+  let lastTaskModel = "fast";
+
+  async function resolveSessionFilePath() {
+    const gitDir = path.join(root, ".git");
+    try {
+      const st = await fs.stat(gitDir);
+      if (st.isDirectory()) return path.join(gitDir, "nexus-session.json");
+    } catch {
+      // not a git repo (e.g. unit test tmpdir)
+    }
+    const hash = crypto.createHash("sha256").update(root).digest("hex").slice(0, 12);
+    return path.join(os.tmpdir(), `nexus-session-${hash}.json`);
+  }
+
+  async function saveSessionMeta(patch) {
+    try {
+      const filePath = await resolveSessionFilePath();
+      const data = {
+        sessionId: persistedSessionId,
+        task: lastTaskPrompt,
+        model: lastTaskModel,
+        status: state.status,
+        resumable: Boolean(state.resumable),
+        updatedAt: Date.now(),
+        ...patch,
+      };
+      await fs.writeFile(filePath, JSON.stringify(data, null, 2), {mode: 0o600});
+    } catch {
+      // best-effort persistence
+    }
+  }
+
+  async function loadSessionMeta() {
+    try {
+      const filePath = await resolveSessionFilePath();
+      const raw = await fs.readFile(filePath, "utf8");
+      const data = JSON.parse(raw);
+      if (typeof data?.sessionId === "string" && data.sessionId.trim()) {
+        persistedSessionId = data.sessionId.trim();
+        hasOpenCodeSession = true;
+      }
+      if (typeof data?.task === "string" && data.task.trim()) {
+        lastTaskPrompt = data.task.trim();
+      }
+      if (typeof data?.model === "string" && data.model.trim()) {
+        lastTaskModel = data.model.trim();
+      }
+      const wasInterrupted = data?.status === "running" || data?.status === "error" || data?.resumable === true;
+      if (wasInterrupted && (persistedSessionId || lastTaskPrompt)) {
+        state = {
+          ...state,
+          status: "error",
+          task: lastTaskPrompt,
+          error: data?.status === "running" ? "Задача прервана перезапуском контейнера — нажмите «Продолжить»" : (state.error || "Задача прервана — нажмите «Продолжить»"),
+          sessionId: persistedSessionId,
+          resumable: true,
+        };
+      } else if (persistedSessionId) {
+        state = {...state, sessionId: persistedSessionId, task: lastTaskPrompt};
+      }
+    } catch {
+      // no previous session
+    }
+  }
+  const sessionReady = loadSessionMeta();
 
   async function ensureOpenCodeBinary() {
     if (!enableOpenCode && !resolvedOpenCodeBin) return null;
@@ -448,12 +519,17 @@ export function createAgentServer({
 
     const enrichedPrompt = `${prompt}\n\n[Codespace context: Port ${previewPort} is automatically served by the built-in preview server (demo/index.html, dist/index.html, public/index.html, or index.html). Do NOT run git push and do NOT start a blocking http server.]`;
     const args = ["run", "--format", "json", "--model", `nexus/${modelId}`];
-    if (hasOpenCodeSession) args.push("--continue");
+    if (persistedSessionId) {
+      args.push("--session", persistedSessionId);
+    } else if (hasOpenCodeSession) {
+      args.push("--continue");
+    }
     args.push(enrichedPrompt);
 
     let step = 0;
     const textChunks = [];
     let lastError = null;
+    await saveSessionMeta({status: "running", resumable: false});
 
     try {
       const exitCode = await new Promise((resolve, reject) => {
@@ -480,6 +556,12 @@ export function createAgentServer({
           for (const line of lines) {
             const ev = parseOpenCodeEvent(line);
             if (!ev) continue;
+            if (ev.sessionId && ev.sessionId !== persistedSessionId) {
+              persistedSessionId = ev.sessionId;
+              hasOpenCodeSession = true;
+              state.sessionId = ev.sessionId;
+              saveSessionMeta({sessionId: ev.sessionId, status: "running", resumable: false});
+            }
             if (ev.kind === "tool") {
               step += 1;
               state.step = step;
@@ -507,6 +589,11 @@ export function createAgentServer({
           controller.signal.removeEventListener("abort", onAbort);
           if (stdoutBuf.trim()) {
             const ev = parseOpenCodeEvent(stdoutBuf);
+            if (ev?.sessionId) {
+              persistedSessionId = ev.sessionId;
+              hasOpenCodeSession = true;
+              state.sessionId = ev.sessionId;
+            }
             if (ev?.kind === "text") textChunks.push(ev.text);
             if (ev?.kind === "error") lastError = ev.message;
           }
@@ -523,7 +610,8 @@ export function createAgentServer({
       }
       hasOpenCodeSession = true;
       const summary = textChunks.join("").trim().slice(0, 1200) || "OpenCode завершил задачу";
-      state = {status: "done", task: prompt, summary, error: null, previewPort, step: Math.max(step, 1), engine: "opencode"};
+      state = {status: "done", task: prompt, summary, error: null, previewPort, step: Math.max(step, 1), engine: "opencode", sessionId: persistedSessionId, resumable: false};
+      await saveSessionMeta({status: "done", resumable: false});
       emit("done", {step: state.step, summary, previewPort, engine: "opencode"});
       return true;
     } finally {
@@ -598,11 +686,14 @@ export function createAgentServer({
     return {ok: false, error: "unknown_action"};
   }
 
-  async function runTaskLoop(prompt, token, maxSteps, model = "fast") {
+  async function runTaskLoop(prompt, token, maxSteps, model = "fast", {isResume = false} = {}) {
+    await sessionReady;
     const controller = new AbortController();
     activeAbort = controller;
-    state = {status: "running", task: prompt, summary: null, error: null, previewPort, step: 0, model, engine: enableOpenCode ? "opencode" : "builtin"};
-    emit("step", {step: 0, message: "Task started", task: prompt, model, engine: state.engine});
+    if (!isResume) lastTaskPrompt = prompt;
+    lastTaskModel = model;
+    state = {status: "running", task: lastTaskPrompt || prompt, summary: null, error: null, previewPort, step: 0, model, engine: enableOpenCode ? "opencode" : "builtin", sessionId: persistedSessionId, resumable: false};
+    emit("step", {step: 0, message: isResume ? "Возобновление сессии OpenCode…" : "Task started", task: prompt, model, engine: state.engine});
 
     const binPath = await ensureOpenCodeBinary();
     if (binPath) {
@@ -612,11 +703,13 @@ export function createAgentServer({
         return;
       } catch (err) {
         if (controller.signal.aborted || err?.message === "cancelled") {
-          state = {status: "error", task: prompt, summary: null, error: "cancelled", previewPort, step: state.step, engine: "opencode"};
+          state = {status: "error", task: lastTaskPrompt || prompt, summary: null, error: "cancelled", previewPort, step: state.step, engine: "opencode", sessionId: persistedSessionId, resumable: Boolean(persistedSessionId || lastTaskPrompt)};
+          await saveSessionMeta({status: "error", resumable: true});
           emit("error", {step: state.step, error: "cancelled"});
           if (activeAbort === controller) activeAbort = null;
           return;
         }
+        await saveSessionMeta({status: "error", resumable: Boolean(persistedSessionId || lastTaskPrompt)});
         emit("log", {step: state.step, text: `OpenCode fallback (${err?.message || "err"}) -> builtin loop`});
       }
     }
@@ -751,10 +844,18 @@ export function createAgentServer({
     if (!token) return sendJson(res, 401, {error: "unauthorized"});
 
     if (url.pathname === "/status" && req.method === "GET") {
+      await sessionReady;
       const since = Number(url.searchParams.get("since")) || 0;
       const newEvents = events.filter((e) => e.id > since);
       const lastEventId = events.length > 0 ? events[events.length - 1].id : 0;
-      return sendJson(res, 200, {...state, git: await gitInfo(), events: newEvents, lastEventId});
+      return sendJson(res, 200, {
+        ...state,
+        sessionId: persistedSessionId,
+        resumable: Boolean(!activeAbort && (persistedSessionId || lastTaskPrompt) && (state.status === "error" || state.resumable)),
+        git: await gitInfo(),
+        events: newEvents,
+        lastEventId,
+      });
     }
 
     if (url.pathname === "/events" && req.method === "GET") {
@@ -774,6 +875,26 @@ export function createAgentServer({
     if (url.pathname === "/stop" && req.method === "POST") {
       activeAbort?.abort();
       return sendJson(res, 200, {stopped: true});
+    }
+
+    if (url.pathname === "/resume" && req.method === "POST") {
+      await sessionReady;
+      if (activeAbort) return sendJson(res, 409, {error: "task_already_running"});
+      if (!persistedSessionId && !lastTaskPrompt) {
+        return sendJson(res, 404, {error: "no_session_to_resume"});
+      }
+      let body = {};
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        body = {};
+      }
+      const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : lastTaskModel;
+      const customPrompt = typeof body.prompt === "string" && body.prompt.trim() ? body.prompt.trim() : null;
+      const resumePrompt = customPrompt ||
+        `Continue the interrupted task from where you left off. First inspect the existing files and any unfinished todos, do NOT rewrite completed files unnecessarily, and finish the remaining work cleanly.\nOriginal task: ${lastTaskPrompt || ""}`;
+      runTaskLoop(resumePrompt, token, 6, model, {isResume: true});
+      return sendJson(res, 202, {accepted: true, status: "running", resumed: true, sessionId: persistedSessionId, model});
     }
 
     if (url.pathname === "/task" && req.method === "POST") {
