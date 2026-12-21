@@ -20,6 +20,7 @@
     "NEXUS_PREVIEW_PORT": "3000",
     "NEXUS_GATEWAY_URL": "https://nexus-auth-gateway.nexus-auth-gateway.workers.dev"
   },
+  "postCreateCommand": "npm install -g opencode-ai@latest || true",
   "postStartCommand": "bash .devcontainer/start-agent.sh",
   "customizations": {
     "vscode": {

@@ -2,8 +2,9 @@ import http from "node:http";
 import net from "node:net";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import {execFile} from "node:child_process";
+import {execFile, spawn} from "node:child_process";
 import {promisify} from "node:util";
 
 const ALLOWED_TUNNEL_HOST_PATTERNS = [
@@ -322,18 +323,213 @@ UI/UX DESIGN RULES FOR WEBSITES (MANDATORY):
 - Prefer writing clean modular files (demo/index.html, demo/styles.css, demo/script.js) or one complete self-contained demo/index.html, then reply done.
 Keep edits clean and NEVER run git push.`;
 
+export function parseOpenCodeEvent(line) {
+  if (typeof line !== "string") return null;
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{")) return null;
+  try {
+    const obj = JSON.parse(trimmed);
+    if (!obj || typeof obj !== "object") return null;
+    const part = obj.part && typeof obj.part === "object" ? obj.part : obj;
+    const type = obj.type || part.type || "";
+    if (type === "tool_use" || part.type === "tool" || obj.tool || part.tool) {
+      const toolName = String(part.tool || obj.tool || part.name || "tool");
+      const input = part.state?.input || part.input || obj.input || {};
+      const filePath = input.filePath || input.file_path || input.path || undefined;
+      const command = input.command || undefined;
+      return {kind: "tool", action: toolName, path: filePath, command};
+    }
+    if (type === "text" || (part.type === "text" && typeof part.text === "string")) {
+      const text = typeof part.text === "string" ? part.text : (typeof obj.text === "string" ? obj.text : "");
+      if (text.trim()) return {kind: "text", text};
+    }
+    if (type === "error" || obj.error) {
+      const msg = typeof obj.error === "string" ? obj.error : (obj.error?.message || obj.message || "opencode_error");
+      return {kind: "error", message: String(msg)};
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function createAgentServer({
   workspaceDir = process.cwd(),
   gatewayUrl = process.env.NEXUS_GATEWAY_URL || DEFAULT_GATEWAY,
   previewPort = Number(process.env.NEXUS_PREVIEW_PORT) || 3000,
   fetcher = globalThis.fetch,
+  openCodeBin = process.env.NEXUS_OPENCODE_BIN || null,
+  enableOpenCode = process.env.NEXUS_DISABLE_OPENCODE !== "1" && fetcher === globalThis.fetch,
 } = {}) {
   const root = path.resolve(workspaceDir);
   const sseClients = new Set();
   const events = [];
-  let state = {status: "idle", task: null, summary: null, error: null, previewPort, step: 0};
+  let state = {status: "idle", task: null, summary: null, error: null, previewPort, step: 0, engine: enableOpenCode ? "opencode" : "builtin"};
   let activeAbort = null;
   let previewDir = null;
+  let resolvedOpenCodeBin = openCodeBin;
+  let hasOpenCodeSession = false;
+
+  async function ensureOpenCodeBinary() {
+    if (!enableOpenCode && !resolvedOpenCodeBin) return null;
+    if (resolvedOpenCodeBin) {
+      try {
+        await fs.access(resolvedOpenCodeBin);
+        return resolvedOpenCodeBin;
+      } catch {
+        resolvedOpenCodeBin = null;
+      }
+    }
+    const candidates = [
+      path.join(os.homedir(), ".opencode", "bin", "opencode"),
+      "/usr/local/bin/opencode",
+      "/usr/bin/opencode",
+    ];
+    for (const c of candidates) {
+      try {
+        await fs.access(c);
+        resolvedOpenCodeBin = c;
+        return c;
+      } catch {
+        // try next
+      }
+    }
+    try {
+      const {stdout} = await execFileAsync("bash", ["-lc", "command -v opencode"], {timeout: 5000});
+      const found = stdout.trim();
+      if (found) {
+        resolvedOpenCodeBin = found;
+        return found;
+      }
+    } catch {
+      // not in PATH yet
+    }
+    try {
+      emit("step", {step: 0, action: "install", message: "Устанавливаем OpenCode CLI…"});
+      await execFileAsync("bash", ["-lc", "npm install -g opencode-ai@latest >/dev/null 2>&1 || curl -fsSL https://opencode.ai/install | bash >/dev/null 2>&1"], {
+        timeout: 90_000,
+        maxBuffer: 256 * 1024,
+      });
+      const {stdout} = await execFileAsync("bash", ["-lc", "command -v opencode || ls $HOME/.opencode/bin/opencode 2>/dev/null"], {timeout: 5000});
+      const found = stdout.trim().split("\n")[0];
+      if (found) {
+        resolvedOpenCodeBin = found;
+        return found;
+      }
+    } catch {
+      // fallback to built-in loop
+    }
+    return null;
+  }
+
+  async function runOpenCodeTask(binPath, prompt, token, model, controller) {
+    const base = gatewayUrl.replace(/\/$/, "");
+    const modelId = !model || model === "fast" || model === "default" ? "fast" : model;
+    const configPath = path.join(os.tmpdir(), `nexus-opencode-${crypto.randomUUID()}.json`);
+    const configObj = {
+      $schema: "https://opencode.ai/config.json",
+      permission: "allow",
+      provider: {
+        nexus: {
+          npm: "@ai-sdk/openai-compatible",
+          name: "Nexus AI Gateway",
+          options: {
+            baseURL: `${base}/v1/ai`,
+            apiKey: token,
+          },
+          models: {
+            [modelId]: {name: modelId},
+          },
+        },
+      },
+      model: `nexus/${modelId}`,
+    };
+    await fs.writeFile(configPath, JSON.stringify(configObj, null, 2), {mode: 0o600});
+
+    const enrichedPrompt = `${prompt}\n\n[Codespace context: Port ${previewPort} is automatically served by the built-in preview server (demo/index.html, dist/index.html, public/index.html, or index.html). Do NOT run git push and do NOT start a blocking http server.]`;
+    const args = ["run", "--format", "json", "--model", `nexus/${modelId}`];
+    if (hasOpenCodeSession) args.push("--continue");
+    args.push(enrichedPrompt);
+
+    let step = 0;
+    const textChunks = [];
+    let lastError = null;
+
+    try {
+      const exitCode = await new Promise((resolve, reject) => {
+        const child = spawn(binPath, args, {
+          cwd: root,
+          env: {
+            ...process.env,
+            OPENCODE_CONFIG: configPath,
+            NO_COLOR: "1",
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+
+        const onAbort = () => {
+          try { child.kill("SIGTERM"); } catch {}
+        };
+        controller.signal.addEventListener("abort", onAbort, {once: true});
+
+        let stdoutBuf = "";
+        child.stdout.on("data", (chunk) => {
+          stdoutBuf += chunk.toString("utf8");
+          const lines = stdoutBuf.split("\n");
+          stdoutBuf = lines.pop() || "";
+          for (const line of lines) {
+            const ev = parseOpenCodeEvent(line);
+            if (!ev) continue;
+            if (ev.kind === "tool") {
+              step += 1;
+              state.step = step;
+              emit("step", {step, action: ev.action, path: ev.path, command: ev.command, engine: "opencode"});
+            } else if (ev.kind === "text") {
+              textChunks.push(ev.text);
+              emit("log", {step, text: ev.text.slice(0, 1000), engine: "opencode"});
+            } else if (ev.kind === "error") {
+              lastError = ev.message;
+            }
+          }
+        });
+
+        let stderrTail = "";
+        child.stderr.on("data", (chunk) => {
+          stderrTail = (stderrTail + chunk.toString("utf8")).slice(-1500);
+        });
+
+        child.on("error", (err) => {
+          controller.signal.removeEventListener("abort", onAbort);
+          reject(err);
+        });
+
+        child.on("close", (code) => {
+          controller.signal.removeEventListener("abort", onAbort);
+          if (stdoutBuf.trim()) {
+            const ev = parseOpenCodeEvent(stdoutBuf);
+            if (ev?.kind === "text") textChunks.push(ev.text);
+            if (ev?.kind === "error") lastError = ev.message;
+          }
+          if (code !== 0 && !lastError && stderrTail.trim()) {
+            lastError = stderrTail.trim().slice(-300);
+          }
+          resolve(code ?? 1);
+        });
+      });
+
+      if (controller.signal.aborted) throw new Error("cancelled");
+      if (exitCode !== 0) {
+        throw new Error(lastError || `opencode_exit_${exitCode}`);
+      }
+      hasOpenCodeSession = true;
+      const summary = textChunks.join("").trim().slice(0, 1200) || "OpenCode завершил задачу";
+      state = {status: "done", task: prompt, summary, error: null, previewPort, step: Math.max(step, 1), engine: "opencode"};
+      emit("done", {step: state.step, summary, previewPort, engine: "opencode"});
+      return true;
+    } finally {
+      await fs.rm(configPath, {force: true}).catch(() => {});
+    }
+  }
 
   function emit(type, payload) {
     const entry = {id: events.length + 1, type, timestamp: new Date().toISOString(), ...payload};
@@ -405,15 +601,33 @@ export function createAgentServer({
   async function runTaskLoop(prompt, token, maxSteps, model = "fast") {
     const controller = new AbortController();
     activeAbort = controller;
-    state = {status: "running", task: prompt, summary: null, error: null, previewPort, step: 0, model};
-    emit("step", {step: 0, message: "Task started", task: prompt, model});
+    state = {status: "running", task: prompt, summary: null, error: null, previewPort, step: 0, model, engine: enableOpenCode ? "opencode" : "builtin"};
+    emit("step", {step: 0, message: "Task started", task: prompt, model, engine: state.engine});
 
+    const binPath = await ensureOpenCodeBinary();
+    if (binPath) {
+      try {
+        await runOpenCodeTask(binPath, prompt, token, model, controller);
+        if (activeAbort === controller) activeAbort = null;
+        return;
+      } catch (err) {
+        if (controller.signal.aborted || err?.message === "cancelled") {
+          state = {status: "error", task: prompt, summary: null, error: "cancelled", previewPort, step: state.step, engine: "opencode"};
+          emit("error", {step: state.step, error: "cancelled"});
+          if (activeAbort === controller) activeAbort = null;
+          return;
+        }
+        emit("log", {step: state.step, text: `OpenCode fallback (${err?.message || "err"}) -> builtin loop`});
+      }
+    }
+
+    state.engine = "builtin";
     const messages = [
       {role: "system", content: SYSTEM_PROMPT},
       {role: "user", content: prompt},
     ];
 
-    let usePollinations = true;
+    let usePollinations = false;
     try {
       for (let step = 1; step <= maxSteps; step++) {
         if (controller.signal.aborted) throw new Error("cancelled");
