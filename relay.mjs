@@ -8,6 +8,7 @@ const ALLOWED_HOSTS = [
   /^(?:[a-z0-9-]+\.)?openrouter\.ai$/i,
   /^(?:[a-z0-9-]+\.)?huggingface\.co$/i,
   /^(?:[a-z0-9-]+\.)?hf\.co$/i,
+  /^(?:[a-z0-9-]+\.)*awswaf\.com$/i,
   /^(?:[a-z0-9-]+\.)?cloudfront\.net$/i,
   /^(?:[a-z0-9-]+\.)?workers\.dev$/i,
   /^(?:[a-z0-9-]+\.)?clerk\.com$/i,
