@@ -12,7 +12,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository == 'wiloris/nexus-ai-template'
+    if: github.repository == 'wiloris/nexus-ai-template' && github.event.head_commit.message != 'Publish approved Nexus Kasm image 2026-12-29'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -29,3 +29,35 @@ jobs:
           docker run --rm --entrypoint /bin/sh nexus-kasm-browser:1.5.2-qa -c 'google-chrome-stable --version; dpkg-query -W kasmvncserver; node -p "require(\"/runtime/node_modules/playwright/package.json\").version"; node -p "require(\"/runtime/node_modules/@playwright/mcp/package.json\").version"'
       - name: Real isolated Chromium and Kasm session
         run: node agent/codespace/browser-runtime/release-browser-smoke.mjs
+  publish_approved_image:
+    if: github.repository == 'wiloris/nexus-ai-template' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Publish approved Nexus Kasm image 2026-12-29'
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Install pinned controller dependencies
+        run: npm --prefix agent/codespace ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Build self-contained Kasm and Chrome Stable
+        run: docker build --file agent/codespace/browser-runtime/Dockerfile.live --label org.opencontainers.image.source=https://github.com/wiloris/nexus-ai-template --label org.opencontainers.image.revision="$GITHUB_SHA" --tag nexus-kasm-browser:1.5.2-qa agent/codespace/browser-runtime
+      - name: Verify installed versions
+        run: |
+          docker run --rm --entrypoint /bin/sh nexus-kasm-browser:1.5.2-qa -c 'google-chrome-stable --version; dpkg-query -W kasmvncserver; node -p "require(\"/runtime/node_modules/playwright/package.json\").version"; node -p "require(\"/runtime/node_modules/@playwright/mcp/package.json\").version"'
+      - name: Real isolated Chromium and Kasm session
+        run: node agent/codespace/browser-runtime/release-browser-smoke.mjs
+      - name: Publish only the already verified image to the existing public package
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/wiloris/nexus-ai-sandbox:kasm-${GITHUB_SHA}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag nexus-kasm-browser:1.5.2-qa "$image"
+          docker push "$image"
+          docker image inspect "$image" --format '{{range .RepoDigests}}{{println .}}{{end}}'
+          docker logout ghcr.io
