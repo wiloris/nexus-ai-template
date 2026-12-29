@@ -1,0 +1,31 @@
+name: Nexus standard browser image
+on:
+  push:
+    branches: [main]
+    paths:
+      - agent/codespace/browser-runtime/**
+      - agent/codespace/linux-browser.mjs
+      - agent/codespace/kasm-viewer-proxy.mjs
+      - .github/workflows/nexus-browser-image.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'wiloris/nexus-ai-template'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Install pinned controller dependencies
+        run: npm --prefix agent/codespace ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Build self-contained Kasm and Chrome Stable
+        run: docker build --file agent/codespace/browser-runtime/Dockerfile.live --tag nexus-kasm-browser:1.5.2-qa agent/codespace/browser-runtime
+      - name: Verify installed versions
+        run: |
+          docker run --rm --entrypoint /bin/sh nexus-kasm-browser:1.5.2-qa -c 'google-chrome-stable --version; dpkg-query -W kasmvncserver; node -p "require(\"/runtime/node_modules/playwright/package.json\").version"; node -p "require(\"/runtime/node_modules/@playwright/mcp/package.json\").version"'
+      - name: Real isolated Chromium and Kasm session
+        run: node agent/codespace/browser-runtime/release-browser-smoke.mjs

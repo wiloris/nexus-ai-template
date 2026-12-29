@@ -1,6 +1,9 @@
-# Build only for explicit isolated browser QA. Existing production image untouched.
-ARG BASE_IMAGE=nexus-playwright-mcp:0.0.88
-FROM ${BASE_IMAGE}
+# Self-contained standard live browser. Keep the pinned Node base and MCP lock;
+# install only official Chrome Stable, not the unused Chrome for Testing image.
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+WORKDIR /runtime
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && chmod -R a+rX /runtime
 USER root
 ARG KASM_URL=https://github.com/kasmtech/KasmVNC/releases/download/v1.5.2/kasmvncserver_debian_bookworm_1.5.2_amd64.deb
 ARG KASM_SHA256=5f4bfda43e89178782eac37ae463b1d95d16ac5e45da8b7989ec75404e764993
@@ -14,5 +17,7 @@ RUN chmod 0644 /etc/opt/chrome/policies/managed/nexus-profile.json /etc/chromium
 # General-purpose live browsing uses the maintained official Stable package,
 # not Chrome for Testing. APT verifies signed repository metadata/packages.
 RUN apt-get update && apt-get install -y --no-install-recommends gnupg ca-certificates curl && curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg && printf '%s\n' 'deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main' > /etc/apt/sources.list.d/google-chrome.list && apt-get update && apt-get install -y --no-install-recommends google-chrome-stable && rm -rf /var/lib/apt/lists/*
+RUN test -x /usr/bin/google-chrome-stable && test -x /usr/bin/Xkasmvnc
 USER node
+ENV HOME=/tmp PLAYWRIGHT_BROWSERS_PATH=/browser
 ENTRYPOINT ["node","/runtime/bridge.mjs","/usr/bin/google-chrome-stable"]
