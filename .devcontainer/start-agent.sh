@@ -99,6 +99,10 @@ fi
 if [ "${NEXUS_LINUX_BROWSER_QA:-0}" = "1" ]; then
   if [ "${NEXUS_OS_SANDBOX:-bwrap}" != "docker" ]; then
     export NEXUS_LINUX_BROWSER_QA=0
+  elif [ "${NEXUS_BROWSER_PRODUCT_MODE:-0}" = "1" ] && [ "${NEXUS_BROWSER_LIVE_QA:-0}" = "1" ]; then
+    # The standard product always requires the live Kasm image, built below.
+    # A legacy headless-image download must not disable that independent runtime.
+    :
   elif ! docker --host unix:///var/run/docker.sock image inspect nexus-playwright-mcp:0.0.88 >/dev/null 2>&1; then
     # The current devcontainer deliberately omits buildx. Use the supported
     # existing builder in that case; this does not change runtime isolation.

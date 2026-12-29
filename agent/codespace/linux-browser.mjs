@@ -167,7 +167,7 @@ export function publicReadLink(text,name,page,origin,{allowCrossOrigin=false}={}
  visit(data,0);if(nodes>2048||!matches.length||matches.some(v=>typeof v!=='string'))return null;
  try{const targets=matches.map(v=>new URL(v,page));if(targets.some(u=>(!allowCrossOrigin&&u.origin!==origin)||!navigationHost(u.href)||u.pathname.split('/').some(seg=>/^(?:login|log-in|logout|log-out|signin|sign-in|signout|sign-out|signup|sign-up|register|authorize|oauth|delete|remove|revoke|billing|settings|account|keys)$/i.test(decodeURIComponent(seg)))))return null;const distinct=[...new Set(targets.map(u=>u.href))];return distinct.length===1?distinct[0]:null;}catch{return null;}
 }
-export function createLinuxBrowserService({factory=createMcpBrowser,now=Date.now,leaseMs=120000,idleMs=35000,sessionVault=null,nativeProfileVault=null,secureAuthEnabled=false,manualLeaseMs=600000,navigationPermissionsEnabled=false,liveViewerEnabled=false}={}){
+export function createLinuxBrowserService({factory=createMcpBrowser,now=Date.now,leaseMs=120000,idleMs=35000,sessionVault=null,nativeProfileVault=null,secureAuthEnabled=false,manualLeaseMs=600000,navigationPermissionsEnabled=false,liveViewerEnabled=false,productMode=false}={}){
  let current=null,busy=false,closed=false,closing=null,cleanupFailed=false;
  const fixtures=createDraftFixtureStore();
  const failure=(status,error)=>({status,body:{error}});
@@ -200,6 +200,8 @@ export function createLinuxBrowserService({factory=createMcpBrowser,now=Date.now
   if(closed)return failure(503,'browser_service_shutting_down');
   if(cleanupFailed)return failure(503,'browser_cleanup_unconfirmed');
   if(!Number.isSafeInteger(userId)||userId<=0||!ID.test(body?.thread||''))return failure(400,'invalid_browser_request');
+  if(productMode&&(op==='fixture_status'||op==='fixture_release'))return failure(404,'fixture_unavailable');
+  if(productMode&&op==='open'&&(!liveViewerEnabled||body.navigation!==true||body.requireLiveViewer!==true||body.fixture===true))return failure(503,'linux_browser_live_required');
   if(op==='open'&&body.requireLiveViewer===true&&(!liveViewerEnabled||body.navigation!==true||body.fixture===true))return failure(503,'linux_browser_agent_update_required');
   if(op==='fixture_status')return {status:200,body:{records:fixtures.status(userId)}};
   if(op==='fixture_release')return fixtures.release(userId,body.thread)?{status:200,body:{released:true}}:failure(404,'fixture_draft_not_found');
