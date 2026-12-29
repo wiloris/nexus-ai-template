@@ -65,7 +65,7 @@ jobs:
           set -euo pipefail
           docker run --rm --entrypoint /bin/sh nexus-kasm-browser:1.5.2-qa -c 'google-chrome-stable --version; dpkg-query -W kasmvncserver; node -p "require(\"/runtime/node_modules/playwright/package.json\").version"; node -p "require(\"/runtime/node_modules/@playwright/mcp/package.json\").version"; node --check /runtime/human-input.mjs'
           test "$(docker run --rm --entrypoint /bin/sh nexus-kasm-browser:1.5.2-qa -c 'sha256sum /runtime/human-input.mjs' | cut -d' ' -f1)" = "$(sha256sum agent/codespace/browser-runtime/human-input.mjs | cut -d' ' -f1)"
-          docker run --rm --entrypoint /bin/sh nexus-kasm-browser:1.5.2-qa -c 'google-chrome-stable --version | grep -Fx "Google Chrome 159.0.8154.112" && dpkg-query -W -f="\${Version}" kasmvncserver | grep -Fx "1.5.2-1"'
+          docker run --rm --entrypoint /bin/sh nexus-kasm-browser:1.5.2-qa -c 'google-chrome-stable --version | grep -Ex "Google Chrome 159[.]0[.]8154[.]112[[:space:]]*" && dpkg-query -W -f="\${Version}" kasmvncserver | grep -Fx "1.5.2-1"'
       - name: Real isolated Chromium and Kasm session
         run: node agent/codespace/browser-runtime/release-browser-smoke.mjs
       - name: Publish only the already verified runtime to the existing public package
