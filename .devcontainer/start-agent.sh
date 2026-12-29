@@ -23,11 +23,12 @@ if [ -f "$QA_CONFIG" ]; then
     export NEXUS_BROWSER_NATIVE_PROFILE_QA=0
   fi
 else
-  # Normal customers do not have a machine-specific QA file. The single configured
-  # gateway advertises browser availability; its exact HTTPS origin owns the viewer.
-  # If the service is not configured, ordinary OpenCode startup is unchanged.
+  # The published release image belongs to the standard template. A transient
+  # gateway outage during postStart must not permanently omit the browser.
+  # The gateway still independently controls authorization and route readiness.
   PRODUCT_ORIGIN="$(node -e 'try{const u=new URL(process.argv[1]);if(u.protocol==="https:"&&u.origin===process.argv[1])console.log(u.origin)}catch{}' "$GATEWAY_URL")"
-  if [ -n "$PRODUCT_ORIGIN" ] && curl -fsS --max-time 8 "$PRODUCT_ORIGIN/health" | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{try{process.exit(JSON.parse(s).linuxBrowserConfigured===true?0:1)}catch{process.exit(1)}})'; then
+  BROWSER_IMAGE_LOCK="${AGENT_DIR}/browser-runtime/image.lock"
+  if [ "$PRODUCT_ORIGIN" = "https://nexus-auth-gateway.nexus-auth-gateway.workers.dev" ] && [ -f "$BROWSER_IMAGE_LOCK" ]; then
     export NEXUS_BROWSER_PRODUCT_MODE=1
     export NEXUS_LINUX_BROWSER_QA=1 NEXUS_BROWSER_DYNAMIC_NAVIGATION_QA=1 NEXUS_BROWSER_SECURE_AUTH_QA=1 NEXUS_BROWSER_LIVE_QA=1
     export NEXUS_BROWSER_VIEWER_ORIGIN="$PRODUCT_ORIGIN"
@@ -131,7 +132,16 @@ if [ "${NEXUS_BROWSER_LIVE_QA:-0}" = "1" ]; then
 fi
 if [ "${NEXUS_BROWSER_LIVE_QA:-0}" = "1" ]; then
   LIVE_IMAGE="$(node --input-type=module -e 'const {KASM_QA_BROWSER_IMAGE}=await import(process.argv[1]);console.log(KASM_QA_BROWSER_IMAGE)' "${AGENT_DIR}/linux-browser.mjs")"
-  if ! docker --host unix:///var/run/docker.sock image inspect "$LIVE_IMAGE" >/dev/null 2>&1; then
+  if [ "${NEXUS_BROWSER_PRODUCT_MODE:-0}" = "1" ]; then
+    # Always bind the local runtime tag to the approved digest, not a stale tag.
+    RELEASE_IMAGE="$(cat "$BROWSER_IMAGE_LOCK")"
+    if [[ ! "$RELEASE_IMAGE" =~ ^ghcr\.io/wiloris/nexus-ai-sandbox@sha256:[a-f0-9]{64}$ ]] ||
+       { ! docker --host unix:///var/run/docker.sock image inspect "$RELEASE_IMAGE" >/dev/null 2>&1 && ! timeout 180 docker --host unix:///var/run/docker.sock pull "$RELEASE_IMAGE" >>/tmp/nexus-agent-bootstrap.log 2>&1; } ||
+       ! docker --host unix:///var/run/docker.sock tag "$RELEASE_IMAGE" "$LIVE_IMAGE" >>/tmp/nexus-agent-bootstrap.log 2>&1; then
+      export NEXUS_LINUX_BROWSER_QA=0 NEXUS_BROWSER_LIVE_QA=0 NEXUS_BROWSER_NATIVE_PROFILE_QA=0
+      echo "[start-agent] verified browser image unavailable; code agent remains available" >&2
+    fi
+  elif ! docker --host unix:///var/run/docker.sock image inspect "$LIVE_IMAGE" >/dev/null 2>&1; then
     if docker --host unix:///var/run/docker.sock buildx version >/dev/null 2>&1; then NEXUS_DOCKER_BUILDKIT=1; else NEXUS_DOCKER_BUILDKIT=0; fi
     if ! DOCKER_BUILDKIT="$NEXUS_DOCKER_BUILDKIT" timeout 600 docker --host unix:///var/run/docker.sock build -f "${AGENT_DIR}/browser-runtime/Dockerfile.live" -t "$LIVE_IMAGE" "${AGENT_DIR}/browser-runtime" >>/tmp/nexus-agent-bootstrap.log 2>&1; then
       if [ "${NEXUS_BROWSER_PRODUCT_MODE:-0}" = "1" ]; then
