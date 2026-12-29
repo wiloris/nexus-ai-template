@@ -1,0 +1,6 @@
+{
+  "PasswordManagerEnabled": false,
+  "AutofillSettings": [{"url_pattern": "*", "blocked_types": ["all"]}],
+  "SyncDisabled": true,
+  "BrowserSignin": 0
+}

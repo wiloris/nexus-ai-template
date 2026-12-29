@@ -1,7 +1,18 @@
 {
   "name": "Nexus AI Sandbox",
-  "image": "ghcr.io/wiloris/nexus-ai-sandbox:latest",
-  "forwardPorts": [7788, 3000],
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    "ghcr.io/devcontainers/features/docker-in-docker:4": {
+      "moby": false,
+      "installDockerBuildx": false,
+      "dockerDashComposeVersion": "none"
+    }
+  },
+  "forwardPorts": [
+    7788,
+    3000
+  ],
   "portsAttributes": {
     "7788": {
       "label": "Nexus Agent API",
@@ -15,9 +26,14 @@
   "containerEnv": {
     "NEXUS_AGENT_PORT": "7788",
     "NEXUS_PREVIEW_PORT": "3000",
+    "NEXUS_OPENCODE_TRANSPORT": "server",
+    "NEXUS_OPENCODE_ENGINE": "2.6.7",
+    "NEXUS_REQUIRE_OS_SANDBOX": "1",
     "NEXUS_GATEWAY_URL": "https://nexus-auth-gateway.nexus-auth-gateway.workers.dev",
-    "NEXUS_RELAY_WS_URL": "ws://136-119-122-172.sslip.io"
+    "NEXUS_OS_SANDBOX": "docker",
+    "NEXUS_AGENT_TRANSPORT": "github_private_port"
   },
+  "postCreateCommand": "npm --prefix agent/codespace ci --omit=dev --ignore-scripts --no-audit --no-fund",
   "postStartCommand": "bash .devcontainer/start-agent.sh",
   "customizations": {
     "vscode": {

@@ -1,0 +1,20 @@
+{
+  "name": "nexus-codespace-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "qa:private-port": "node qa/private-port/run.mjs",
+    "test": "node --test server.test.mjs linux-browser.test.mjs browser-session-vault.test.mjs browser-secure-handoff.test.mjs goal-progress.test.mjs explicit-file-goal.test.mjs opencode-v2-lifecycle.test.mjs opencode-v2-controller.test.mjs opencode-v2-compaction.test.mjs opencode-v2-wake.test.mjs provider-admission.test.mjs provider-stream-budget.test.mjs verified-preview-store.test.mjs qa/private-port/loopback.test.mjs qa/private-port/controller.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "ws": "8.23.4",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@opencode-ai/sdk": "1.19.6",
+    "opencode-ai": "1.19.6"
+  }
+}

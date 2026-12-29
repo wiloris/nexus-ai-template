@@ -1,0 +1,10 @@
+{
+  "name": "nexus-opencode-v2-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@opencode/cli-linux-x64": "2.6.7",
+    "@opencode/client": "2.6.7"
+  }
+}
