@@ -292,7 +292,16 @@ export function createLinuxBrowserService({factory=createMcpBrowser,now=Date.now
     }
     if(op==='manual_resize'){
      const width=body.width,height=body.height;if(!Number.isInteger(width)||!Number.isInteger(height)||width<320||width>1280||height<320||height>1920||width*height>1600000||!validDeviceScale(s.deviceScaleFactor,{width,height}))return failure(422,'browser_invalid_viewport');
-     if(s.browser.human){await s.browser.human('resize',{width,height});}else{if(!s.browser.offered.has('browser_resize'))return failure(503,'browser_resize_unavailable');await s.browser.call('browser_resize',{width,height});}
+     try{
+      if(s.browser.human){await s.browser.human('resize',{width,height});}else{if(!s.browser.offered.has('browser_resize'))return failure(503,'browser_resize_unavailable');await s.browser.call('browser_resize',{width,height});}
+     }catch(error){
+      if(current!==s)return failure(410,'browser_expired');
+      // Native Kasm is independently fenced and remains in manual mode.
+      // A geometry change can fail during an OAuth redirect or IME reflow.
+      // Keep the existing browser/lease; never claim an unconfirmed viewport.
+      if(s.browser.liveViewer){s.last='';rearm(s);return failure(422,'browser_resize_unconfirmed');}
+      throw error;
+     }
      if(current!==s)return failure(410,'browser_expired');s.viewport={width,height};s.last='';rearm(s);return manualReply(s,{viewport:s.viewport});
     }
     if(s.browser.navigationPermission?.pending()&&op!=='manual_close')return manualReply(s);
