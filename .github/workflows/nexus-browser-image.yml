@@ -1,18 +1,14 @@
 name: Nexus standard browser image
 on:
-  push:
-    branches: [main]
-    paths:
-      - agent/codespace/browser-runtime/**
-      - agent/codespace/linux-browser.mjs
-      - agent/codespace/kasm-viewer-proxy.mjs
-      - .github/workflows/nexus-browser-image.yml
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  verify:
-    if: github.repository == 'wiloris/nexus-ai-template'
+  publish_approved_image:
+    if: github.repository == 'wiloris/nexus-ai-template' && github.ref == 'refs/heads/nexus-mobile-viewport-release'
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -22,19 +18,35 @@ jobs:
           node-version: '22'
       - name: Install pinned controller dependencies
         run: npm --prefix agent/codespace ci --omit=dev --ignore-scripts --no-audit --no-fund
-      - name: Build self-contained Kasm and Chrome Stable
-        run: docker build --file agent/codespace/browser-runtime/Dockerfile.live --tag nexus-kasm-browser:1.5.2-qa agent/codespace/browser-runtime
-      - name: Verify installed versions
-        run: |
-          docker run --rm --entrypoint /bin/sh nexus-kasm-browser:1.5.2-qa -c 'google-chrome-stable --version; dpkg-query -W kasmvncserver; node -p "require(\"/runtime/node_modules/playwright/package.json\").version"; node -p "require(\"/runtime/node_modules/@playwright/mcp/package.json\").version"'
-      - name: Real isolated Chromium and Kasm session
-        run: node agent/codespace/browser-runtime/release-browser-smoke.mjs
-      - name: Verify the exact publicly distributed image
-        if: ${{ hashFiles('agent/codespace/browser-runtime/image.lock') != '' }}
+      - name: Derive from the immutable Stage A image
         run: |
           set -euo pipefail
-          image="$(cat agent/codespace/browser-runtime/image.lock)"
-          [[ "$image" =~ ^ghcr\.io/wiloris/nexus-ai-sandbox@sha256:[a-f0-9]{64}$ ]]
-          docker pull "$image"
-          docker tag "$image" nexus-kasm-browser:1.5.2-qa
-          node agent/codespace/browser-runtime/release-browser-smoke.mjs
+          docker build --file - --label org.opencontainers.image.source=https://github.com/wiloris/nexus-ai-template --label org.opencontainers.image.revision="$GITHUB_SHA" --tag nexus-kasm-browser:1.5.2-qa agent/codespace/browser-runtime <<'DOCKERFILE'
+          FROM ghcr.io/wiloris/nexus-ai-sandbox@sha256:307edf7c2eaefa1bbe97c83daef8015b4b025cd01e0cde87278262ec8bcbf5ac
+          COPY bridge.mjs mobile-emulation.mjs /runtime/
+          DOCKERFILE
+      - name: Verify unchanged versions and source hashes
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/sh nexus-kasm-browser:1.5.2-qa -c 'google-chrome-stable --version | grep -Ex "Google Chrome 159[.]0[.]8154[.]112[[:space:]]*" && dpkg-query -W -f="\${Version}" kasmvncserver | grep -Fx "1.5.2-1" && node -p "require(\"/runtime/node_modules/playwright/package.json\").version" && node -p "require(\"/runtime/node_modules/@playwright/mcp/package.json\").version"'
+          for f in bridge.mjs mobile-emulation.mjs; do
+            test "$(docker run --rm --entrypoint sha256sum nexus-kasm-browser:1.5.2-qa /runtime/$f | cut -d' ' -f1)" = "$(sha256sum agent/codespace/browser-runtime/$f | cut -d' ' -f1)"
+          done
+      - name: Real isolated Chromium and Kasm session
+        run: node agent/codespace/browser-runtime/release-browser-smoke.mjs
+      - name: Real mobile viewport and touch regression on packaged Chrome
+        run: |
+          set -euo pipefail
+          runtime="$PWD/agent/codespace/browser-runtime"
+          docker run --rm --init --network none --cap-drop ALL --security-opt no-new-privileges:true --security-opt "seccomp=$runtime/seccomp_profile.json" --user "$(id -u):$(id -g)" --read-only --pids-limit 256 --memory 1024m --cpus 1 --shm-size 256m --tmpfs /tmp:rw,nosuid,nodev,size=256m --mount "type=bind,source=$runtime/mobile-emulation-live.mjs,target=/runtime/mobile-emulation-live.mjs,readonly" --env NEXUS_QA_CHROMIUM=/usr/bin/google-chrome-stable --entrypoint node nexus-kasm-browser:1.5.2-qa /runtime/mobile-emulation-live.mjs
+      - name: Publish only verified image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/wiloris/nexus-ai-sandbox:mobile-${GITHUB_SHA}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag nexus-kasm-browser:1.5.2-qa "$image"
+          docker push "$image"
+          docker image inspect "$image" --format '{{range .RepoDigests}}{{println .}}{{end}}'
+          docker logout ghcr.io
