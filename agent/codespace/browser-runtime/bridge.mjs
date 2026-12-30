@@ -42,21 +42,8 @@ if(human||dynamic){
  try{if(kasm)await kasm.prepareBrowserProfile(profilePath,{privateProfile:Boolean(profileNonce)});context=await chromium.launchPersistentContext(profilePath,{executablePath:executable,headless:!live,chromiumSandbox:true,...(live?{viewport:null,env:{...process.env,...kasm.browserEnv}}:{viewport,deviceScaleFactor}),proxy:{server:`http://127.0.0.1:${relay.address().port}`},args:[`--remote-debugging-port=${port}`,'--remote-debugging-address=127.0.0.1',...(kasm?.browserArgs??[])]});}catch(e){await kasm?.close();throw e;}
 
  const approved=new Set(origins);
- const applyMobileEmulation=async(page,vp)=>{
-  if(!live||vp.width>540)return;
-  try{
-   const cdp=await page.context().newCDPSession(page);
-   await cdp.send('Emulation.setDeviceMetricsOverride',{width:vp.width,height:vp.height,deviceScaleFactor,mobile:true,screenWidth:vp.width,screenHeight:vp.height});
-   await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:5});
-   await cdp.detach().catch(()=>{});
-  }catch{}
- };
- let activeViewport=viewport;
- if(live&&viewport.width<=540){
-  for(const p of context.pages())await applyMobileEmulation(p,activeViewport);
-  context.on('page',p=>{void applyMobileEmulation(p,activeViewport);});
- }
- const viewerResize=kasm?.resize?async(nextVp)=>{await kasm.resize(nextVp);activeViewport=nextVp;if(live&&nextVp.width<=540){for(const p of context.pages())await applyMobileEmulation(p,nextVp);}}:undefined;
+ const mobile=live?await (await import('./mobile-emulation.mjs')).startMobileEmulation(context,{viewport,deviceScaleFactor,onError:()=>console.warn('[nexus-browser] mobile emulation unavailable')}):null;
+ const viewerResize=kasm?.resize?async(nextVp)=>{await kasm.resize(nextVp);await mobile.resize(nextVp);}:undefined;
  if(dynamic){consent=browserNavigationPermissionClient('/egress/consent.sock');const pages=context.pages();if(pages.length!==1)throw Error('dynamic_navigation_initial_page_required');const nav={async request(raw){const allow=await consent.request(raw);const origin=publicNavigationOrigin(raw);if(allow&&origin)approved.add(origin);return allow;},requestResource:raw=>consent.requestResource(raw),close(){consent.close();}};guard=await attachDocumentPermissionGuard(pages[0],{permissions:nav});}
  if(human||dynamic)control=await serveHumanInput(context,{socket:'/session/human.sock',origins,isOriginAllowed:o=>approved.has(o),viewerRole:kasm?.role,viewerResize});
  args=['/runtime/node_modules/@playwright/mcp/cli.js','--cdp-endpoint',`http://127.0.0.1:${port}`,'--no-webmcp','--snapshot-mode','none','--caps',human?'vision,storage':'vision',...(dynamic?[]:['--allowed-origins',origins.join(';')]),'--output-dir','/tmp/mcp','--timeout-action','7000','--timeout-navigation','12000'];

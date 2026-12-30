@@ -38,3 +38,5 @@ jobs:
           docker pull "$image"
           docker tag "$image" nexus-kasm-browser:1.5.2-qa
           node agent/codespace/browser-runtime/release-browser-smoke.mjs
+          runtime="$PWD/agent/codespace/browser-runtime"
+          docker run --rm --init --network none --cap-drop ALL --security-opt no-new-privileges:true --security-opt "seccomp=$runtime/seccomp_profile.json" --user "$(id -u):$(id -g)" --read-only --pids-limit 256 --memory 1024m --cpus 1 --shm-size 256m --tmpfs /tmp:rw,nosuid,nodev,size=256m --mount "type=bind,source=$runtime/mobile-emulation-live.mjs,target=/runtime/mobile-emulation-live.mjs,readonly" --env NEXUS_QA_CHROMIUM=/usr/bin/google-chrome-stable --entrypoint node nexus-kasm-browser:1.5.2-qa /runtime/mobile-emulation-live.mjs
