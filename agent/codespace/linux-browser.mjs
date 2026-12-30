@@ -269,6 +269,20 @@ export function createLinuxBrowserService({factory=createMcpBrowser,now=Date.now
     return manualReply(s,{viewport:s.viewport});
    }
    if(s.manual){
+    // Native UI only: actor, task, handle and manual ownership have already
+    // been checked; errors must never tear down a working browser.
+    if(op==='manual_address'||op==='manual_navigate'){
+     if(!s.liveId||!s.navigation||!s.browser.human||!s.browser.navigationPermission)return failure(409,'browser_address_unavailable');
+     if(s.browser.navigationPermission.pending())return failure(409,'browser_permission_pending');
+     if(op==='manual_navigate'){try{if(typeof body.url!=='string'||body.url.length>2048||/[\u0000-\u0020\u007f]/.test(body.url))throw Error();const u=new URL(body.url);if(u.username||u.password||!navigationHost(u.origin+u.pathname))throw Error();}catch{return failure(422,'browser_invalid_address');}}
+     try{
+      const p=await s.browser.human(op==='manual_address'?'address':'navigate_address',op==='manual_navigate'?{url:body.url}:{});
+      if(current!==s)return failure(410,'browser_expired');
+      if(typeof p.displayAddress!=='string'||p.displayAddress.length>2048||!navigationHost(p.displayAddress))return failure(422,'browser_address_unconfirmed');
+      if(op==='manual_navigate'){s.last='';if(p.authPage||p.secretPage)s.authPending=true;s.providerRejection=p.providerRejection??null;}
+      rearm(s);return manualReply(s,{displayAddress:p.displayAddress});
+     }catch{return failure(422,'browser_address_unconfirmed');}
+    }
     if(['manual_secure_prepare','manual_secure_submit','manual_secure_cancel'].includes(op)){if(!s.browser.human||s.browser.navigationPermission)return failure(403,'manual_secure_unavailable');try{const result=await s.browser.human(op.slice('manual_secure_'.length),op==='manual_secure_submit'?{nonce:body.nonce,ciphertext:body.ciphertext}:{});if(op==='manual_secure_submit')s.authPending=true;rearm(s);return manualReply(s,op==='manual_secure_prepare'?{challenge:{origin:result.origin,kind:result.kind,nonce:result.nonce,expiresAt:result.expiresAt,publicKey:result.publicKey}}:{});}catch{return failure(409,'manual_secure_action_failed');}}
     if(['manual_save_session','manual_restore_session','manual_forget_session'].includes(op)){
      if(s.browser.profilePersistence){

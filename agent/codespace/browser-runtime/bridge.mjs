@@ -45,7 +45,7 @@ if(human||dynamic){
  const mobile=live?await (await import('./mobile-emulation.mjs')).startMobileEmulation(context,{viewport,deviceScaleFactor,nativeScale:kasm.nativeScale,onError:()=>console.warn('[nexus-browser] mobile emulation unavailable')}):null;
  const viewerResize=kasm?.resize?async(nextVp)=>{await kasm.resize(nextVp);await mobile.resize(nextVp);}:undefined;
  if(dynamic){consent=browserNavigationPermissionClient('/egress/consent.sock');const pages=context.pages();if(pages.length!==1)throw Error('dynamic_navigation_initial_page_required');const nav={async request(raw){const allow=await consent.request(raw);const origin=publicNavigationOrigin(raw);if(allow&&origin)approved.add(origin);return allow;},requestResource:raw=>consent.requestResource(raw),close(){consent.close();}};guard=await attachDocumentPermissionGuard(pages[0],{permissions:nav});}
- if(human||dynamic)control=await serveHumanInput(context,{socket:'/session/human.sock',origins,isOriginAllowed:o=>approved.has(o),viewerRole:kasm?.role,viewerResize});
+ if(human||dynamic)control=await serveHumanInput(context,{socket:'/session/human.sock',origins,isOriginAllowed:o=>approved.has(o),viewerRole:kasm?.role,viewerResize,allowAddressNavigation:Boolean(live&&dynamic)});
  args=['/runtime/node_modules/@playwright/mcp/cli.js','--cdp-endpoint',`http://127.0.0.1:${port}`,'--no-webmcp','--snapshot-mode','none','--caps',human?'vision,storage':'vision',...(dynamic?[]:['--allowed-origins',origins.join(';')]),'--output-dir','/tmp/mcp','--timeout-action','7000','--timeout-navigation','12000'];
 }else{
  const configPath='/tmp/nexus-mcp-context.json';
