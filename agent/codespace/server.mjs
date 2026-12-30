@@ -3224,7 +3224,7 @@ export function createAgentServer({
       if(shuttingDown)return sendJson(res,503,{error:"agent_shutting_down"});
       if (!linuxBrowser || url.search || req.method !== "POST") return sendJson(res,404,{error:"browser_unavailable"});
       const op=url.pathname.slice("/browser-qa/".length);
-      if (!["open","read","click","fill","close","screenshot","takeover","resume","manual_click","manual_permission_status","manual_permission_decide","manual_resize","viewer_resize","manual_scroll","manual_close","manual_save_session","manual_restore_session","manual_forget_session","manual_secure_prepare","manual_secure_submit","manual_secure_cancel","fixture_status","fixture_release"].includes(op)) return sendJson(res,400,{error:"browser_invalid_operation"});
+      if (!["open","read","click","fill","close","screenshot","takeover","resume","manual_click","manual_address","manual_navigate","manual_permission_status","manual_permission_decide","manual_resize","viewer_resize","manual_scroll","manual_close","manual_save_session","manual_restore_session","manual_forget_session","manual_secure_prepare","manual_secure_submit","manual_secure_cancel","fixture_status","fixture_release"].includes(op)) return sendJson(res,400,{error:"browser_invalid_operation"});
       let body;
       try {body=await readJsonBody(req);if(JSON.stringify(body).length>8192)throw Object.assign(new Error("payload_too_large"),{status:413});}
       catch(err){return sendJson(res,err.status||400,{error:err.message});}
