@@ -12,7 +12,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository == 'wiloris/nexus-ai-template'
+    if: github.repository == 'wiloris/nexus-ai-template' && github.event.head_commit.message != 'Publish approved Nexus Stage A mobile Kasm runtime'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -38,3 +38,45 @@ jobs:
           docker pull "$image"
           docker tag "$image" nexus-kasm-browser:1.5.2-qa
           node agent/codespace/browser-runtime/release-browser-smoke.mjs
+
+  publish_approved_image:
+    if: github.repository == 'wiloris/nexus-ai-template' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Publish approved Nexus Stage A mobile Kasm runtime'
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Install pinned controller dependencies
+        run: npm --prefix agent/codespace ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Update only kasm-live-runtime.mjs and bridge.mjs on immutable verified runtime
+        run: |
+          set -euo pipefail
+          docker build --file - --label org.opencontainers.image.source=https://github.com/wiloris/nexus-ai-template --label org.opencontainers.image.revision="$GITHUB_SHA" --tag nexus-kasm-browser:1.5.2-qa agent/codespace/browser-runtime <<'DOCKERFILE'
+          FROM ghcr.io/wiloris/nexus-ai-sandbox@sha256:8eed40ebc997b4ed6938291e1c875da8384e59ec933f67478a455bddb2ce5bdb
+          COPY kasm-live-runtime.mjs /runtime/kasm-live-runtime.mjs
+          COPY bridge.mjs /runtime/bridge.mjs
+          DOCKERFILE
+      - name: Verify unchanged runtime versions and exact source files
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/sh nexus-kasm-browser:1.5.2-qa -c 'google-chrome-stable --version; dpkg-query -W kasmvncserver; node --check /runtime/kasm-live-runtime.mjs; node --check /runtime/bridge.mjs'
+          test "$(docker run --rm --entrypoint /bin/sh nexus-kasm-browser:1.5.2-qa -c 'sha256sum /runtime/kasm-live-runtime.mjs' | cut -d' ' -f1)" = "$(sha256sum agent/codespace/browser-runtime/kasm-live-runtime.mjs | cut -d' ' -f1)"
+          test "$(docker run --rm --entrypoint /bin/sh nexus-kasm-browser:1.5.2-qa -c 'sha256sum /runtime/bridge.mjs' | cut -d' ' -f1)" = "$(sha256sum agent/codespace/browser-runtime/bridge.mjs | cut -d' ' -f1)"
+      - name: Real isolated Chromium and Kasm session
+        run: node agent/codespace/browser-runtime/release-browser-smoke.mjs
+      - name: Publish only the already verified runtime to the existing public package
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/wiloris/nexus-ai-sandbox:kasm-${GITHUB_SHA}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag nexus-kasm-browser:1.5.2-qa "$image"
+          docker push "$image"
+          docker image inspect "$image" --format '{{range .RepoDigests}}{{println .}}{{end}}'
+          docker logout ghcr.io
