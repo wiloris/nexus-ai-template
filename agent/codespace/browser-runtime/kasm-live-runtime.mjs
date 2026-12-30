@@ -79,6 +79,6 @@ export async function startKasmLiveRuntime({sessionDir,viewport,scale=1,paths=DE
    const clients=Array.isArray(j.client_side)?j.client_side.filter(v=>Number.isFinite(v?.client_time)&&Array.isArray(v.processes)):[];
    return {width:Number(j.frame?.resx)||0,height:Number(j.frame?.resy)||0,clients:clients.length,renderObserved:clients.some(v=>v.processes.some(p=>p?.process_name==='scanRenderQ'||/render/i.test(String(p?.process_name||''))))};
   };
-  return {role,frameStats,resize,viewerSocket,viewerAuthFile,browserEnv:{DISPLAY:display,XAUTHORITY:authFile,XDG_SESSION_TYPE:'x11',WAYLAND_DISPLAY:''},browserArgs:['--ozone-platform=x11','--kiosk',`--force-device-scale-factor=${displayProfile.uiScale}`],async prepareBrowserProfile(profilePath,options){await initializeKasmBrowserProfile(profilePath,displayProfile.preferences,options);},async close(){await role?.close().catch(()=>{});await stop();}};
+  return {role,frameStats,resize,viewerSocket,viewerAuthFile,nativeScale:displayProfile.uiScale,browserEnv:{DISPLAY:display,XAUTHORITY:authFile,XDG_SESSION_TYPE:'x11',WAYLAND_DISPLAY:''},browserArgs:['--ozone-platform=x11','--kiosk',`--force-device-scale-factor=${displayProfile.uiScale}`],async prepareBrowserProfile(profilePath,options){await initializeKasmBrowserProfile(profilePath,displayProfile.preferences,options);},async close(){await role?.close().catch(()=>{});await stop();}};
  }catch(e){await stop();throw e;}
 }
