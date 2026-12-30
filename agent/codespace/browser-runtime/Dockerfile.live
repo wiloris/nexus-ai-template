@@ -8,7 +8,7 @@ USER root
 ARG KASM_URL=https://github.com/kasmtech/KasmVNC/releases/download/v1.5.2/kasmvncserver_debian_bookworm_1.5.2_amd64.deb
 ARG KASM_SHA256=5f4bfda43e89178782eac37ae463b1d95d16ac5e45da8b7989ec75404e764993
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openbox xauth x11-xserver-utils && curl -fsSL "$KASM_URL" -o /tmp/kasm.deb && echo "$KASM_SHA256  /tmp/kasm.deb" | sha256sum -c && apt-get install -y --no-install-recommends /tmp/kasm.deb && rm -f /tmp/kasm.deb && rm -rf /var/lib/apt/lists/*
-COPY kasm-live-runtime.mjs kasm-role.mjs kasm-private-relay.mjs human-input.mjs navigation-permissions.mjs navigation-permission-bridge.mjs native-profile-close.mjs mobile-emulation.mjs bridge.mjs /runtime/
+COPY kasm-live-runtime.mjs kasm-role.mjs kasm-private-relay.mjs human-input.mjs navigation-permissions.mjs navigation-targets.mjs navigation-permission-bridge.mjs native-profile-close.mjs mobile-emulation.mjs bridge.mjs /runtime/
 COPY kasm-viewer.html /usr/share/kasmvnc/www/nexus-viewer.html
 COPY native-profile-managed-policy.json /etc/opt/chrome/policies/managed/nexus-profile.json
 COPY native-profile-managed-policy.json /etc/chromium/policies/managed/nexus-profile.json
