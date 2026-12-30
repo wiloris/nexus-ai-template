@@ -22,14 +22,14 @@ jobs:
         run: |
           set -euo pipefail
           docker build --file - --label org.opencontainers.image.source=https://github.com/wiloris/nexus-ai-template --label org.opencontainers.image.revision="$GITHUB_SHA" --tag nexus-kasm-browser:1.5.2-qa agent/codespace/browser-runtime <<'DOCKERFILE'
-          FROM ghcr.io/wiloris/nexus-ai-sandbox@sha256:307edf7c2eaefa1bbe97c83daef8015b4b025cd01e0cde87278262ec8bcbf5ac
-          COPY bridge.mjs mobile-emulation.mjs /runtime/
+          FROM ghcr.io/wiloris/nexus-ai-sandbox@sha256:8329495b20bf8f1c4cb52771acb6349ba38afafffc869d700724573186b21127
+          COPY bridge.mjs mobile-emulation.mjs kasm-live-runtime.mjs /runtime/
           DOCKERFILE
       - name: Verify unchanged versions and source hashes
         run: |
           set -euo pipefail
           docker run --rm --entrypoint /bin/sh nexus-kasm-browser:1.5.2-qa -c 'google-chrome-stable --version | grep -Ex "Google Chrome 159[.]0[.]8154[.]112[[:space:]]*" && dpkg-query -W -f="\${Version}" kasmvncserver | grep -Fx "1.5.2-1" && node -p "require(\"/runtime/node_modules/playwright/package.json\").version" && node -p "require(\"/runtime/node_modules/@playwright/mcp/package.json\").version"'
-          for f in bridge.mjs mobile-emulation.mjs; do
+          for f in bridge.mjs mobile-emulation.mjs kasm-live-runtime.mjs; do
             test "$(docker run --rm --entrypoint sha256sum nexus-kasm-browser:1.5.2-qa /runtime/$f | cut -d' ' -f1)" = "$(sha256sum agent/codespace/browser-runtime/$f | cut -d' ' -f1)"
           done
       - name: Real isolated Chromium and Kasm session
@@ -39,6 +39,11 @@ jobs:
           set -euo pipefail
           runtime="$PWD/agent/codespace/browser-runtime"
           docker run --rm --init --network none --cap-drop ALL --security-opt no-new-privileges:true --security-opt "seccomp=$runtime/seccomp_profile.json" --user "$(id -u):$(id -g)" --read-only --pids-limit 256 --memory 1024m --cpus 1 --shm-size 256m --tmpfs /tmp:rw,nosuid,nodev,size=256m --mount "type=bind,source=$runtime/mobile-emulation-live.mjs,target=/runtime/mobile-emulation-live.mjs,readonly" --env NEXUS_QA_CHROMIUM=/usr/bin/google-chrome-stable --entrypoint node nexus-kasm-browser:1.5.2-qa /runtime/mobile-emulation-live.mjs
+      - name: Real headed Kasm Chrome full-frame coverage at DPR 1, 2 and 3
+        run: |
+          set -euo pipefail
+          runtime="$PWD/agent/codespace/browser-runtime"
+          docker run --rm --init --network none --cap-drop ALL --security-opt no-new-privileges:true --security-opt "seccomp=$runtime/seccomp_profile.json" --user "$(id -u):$(id -g)" --read-only --pids-limit 256 --memory 1024m --cpus 1 --shm-size 256m --tmpfs /tmp:rw,nosuid,nodev,size=256m --mount "type=bind,source=$runtime/mobile-frame-live.mjs,target=/runtime/mobile-frame-live.mjs,readonly" --env NEXUS_QA_CHROMIUM=/usr/bin/google-chrome-stable --env NEXUS_QA_HEADED_KASM=1 --entrypoint node nexus-kasm-browser:1.5.2-qa /runtime/mobile-frame-live.mjs
       - name: Publish only verified image
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
