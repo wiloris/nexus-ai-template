@@ -6,6 +6,9 @@ import {chromium} from 'playwright';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+const exec=promisify(execFile);
 import {startMobileEmulation} from './mobile-emulation.mjs';
 const exe=process.env.NEXUS_QA_CHROMIUM;
 if(!exe)throw Error('NEXUS_QA_CHROMIUM required');
@@ -26,15 +29,21 @@ async function readFrame(page,cdp){
   return {width:img.width,height:img.height,samples};
  },data);
 }
-async function assertFull(page,cdp,vp,dpr){
+async function assertFull(page,cdp,vp,dpr,kasm){
  try{await page.waitForFunction(({vp,dpr})=>Math.abs(innerWidth-vp.width)<=1&&Math.abs(innerHeight-vp.height)<=1&&screen.width===vp.width&&screen.height===vp.height&&Math.abs(devicePixelRatio-dpr)<0.001&&navigator.maxTouchPoints===5,{vp,dpr},{timeout:5000});}
  catch(error){console.error('Observed mobile metrics',JSON.stringify(await page.evaluate(()=>({innerWidth,innerHeight,dpr:devicePixelRatio,screenWidth:screen.width,screenHeight:screen.height,touch:navigator.maxTouchPoints,scale:visualViewport.scale}))), 'expected',JSON.stringify({vp,dpr}));throw error;}
  const expected={width:Math.ceil(vp.width*dpr),height:Math.ceil(vp.height*dpr),samples:[]};
  for(let y=0;y<4;y++)for(let x=0;x<4;x++)expected.samples.push(colors[(y>=2?2:0)+(x>=2?1:0)]);
+ if(kasm){const {stdout}=await exec('/usr/bin/xrandr',['--query'],{env:{...process.env,...kasm.browserEnv}});assert.ok(stdout.includes(`VNC-0 connected ${expected.width}x${expected.height}+0+0`),'the X11 framebuffer must match the requested physical dimensions');}
+ // Chromium rounds the native RenderWidgetHost surface at fractional host
+ // scale; the XRandR framebuffer is still exact. Permit only one pixel for
+ // that case; all color samples must match, even on a narrow device.
+ const tolerance=kasm&&kasm.nativeScale!==1?1:0;
+ const matches=r=>Math.abs(r.width-expected.width)<=tolerance&&Math.abs(r.height-expected.height)<=tolerance&&JSON.stringify(r.samples)===JSON.stringify(expected.samples);
  let result;
- for(let i=0;i<20;i++){result=await readFrame(page,cdp);if(JSON.stringify(result)===JSON.stringify(expected))break;await page.waitForTimeout(100);}
- assert.deepEqual(result,expected,'native rendered surface must fill all four quadrants at physical resolution');
- console.log('PASS full physical frame',expected.width+'x'+expected.height,`CSS ${vp.width}x${vp.height}@${dpr}`, '16/16 color samples');
+ for(let i=0;i<20;i++){result=await readFrame(page,cdp);if(matches(result))break;await page.waitForTimeout(100);}
+ assert.ok(matches(result),`native rendered surface must fill all four quadrants: ${JSON.stringify({result,expected,tolerance})}`);
+ console.log('PASS full physical frame',expected.width+'x'+expected.height,`CSS ${vp.width}x${vp.height}@${dpr}`,`native surface ${result.width}x${result.height}`,'16/16 color samples');
 }
 const frameFailures=[];
 for(const dpr of (headed?[2,3,1]:[2,3])){
@@ -47,12 +56,12 @@ for(const dpr of (headed?[2,3,1]:[2,3])){
   const failures=[];
   const mobile=await startMobileEmulation(ctx,{viewport:vp,deviceScaleFactor:dpr,nativeScale:kasm?.nativeScale??1,onError:()=>failures.push('mobile emulation unavailable')});
   const cdp=await ctx.newCDPSession(page);
-  await assertFull(page,cdp,vp,dpr);
+  await assertFull(page,cdp,vp,dpr,kasm);
   if(headed){
    const next={width:360,height:512};await kasm.resize(next);await mobile.resize(next);
-   await assertFull(page,cdp,next,dpr);
+   await assertFull(page,cdp,next,dpr,kasm);
   }
-  await page.reload();await assertFull(page,cdp,headed?{width:360,height:512}:vp,dpr);
+  await page.reload();await assertFull(page,cdp,headed?{width:360,height:512}:vp,dpr,kasm);
   assert.deepEqual(failures,[]);
  }catch(error){frameFailures.push(dpr);console.error('FAIL frame case DPR',dpr,error);}
  finally{await ctx?.close();await kasm?.close();await rm(dir,{recursive:true,force:true});}
