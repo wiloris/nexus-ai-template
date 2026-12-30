@@ -27,7 +27,8 @@ async function readFrame(page,cdp){
  },data);
 }
 async function assertFull(page,cdp,vp,dpr){
- await page.waitForFunction(({vp,dpr})=>innerWidth===vp.width&&innerHeight===vp.height&&devicePixelRatio===dpr&&navigator.maxTouchPoints===5,{vp,dpr},{timeout:5000});
+ try{await page.waitForFunction(({vp,dpr})=>innerWidth===vp.width&&innerHeight===vp.height&&Math.abs(devicePixelRatio-dpr)<0.001&&navigator.maxTouchPoints===5,{vp,dpr},{timeout:5000});}
+ catch(error){console.error('Observed mobile metrics',JSON.stringify(await page.evaluate(()=>({innerWidth,innerHeight,dpr:devicePixelRatio,screenWidth:screen.width,screenHeight:screen.height,touch:navigator.maxTouchPoints,scale:visualViewport.scale}))), 'expected',JSON.stringify({vp,dpr}));throw error;}
  const expected={width:Math.ceil(vp.width*dpr),height:Math.ceil(vp.height*dpr),samples:[]};
  for(let y=0;y<4;y++)for(let x=0;x<4;x++)expected.samples.push(colors[(y>=2?2:0)+(x>=2?1:0)]);
  let result;
@@ -35,7 +36,8 @@ async function assertFull(page,cdp,vp,dpr){
  assert.deepEqual(result,expected,'native rendered surface must fill all four quadrants at physical resolution');
  console.log('PASS full physical frame',expected.width+'x'+expected.height,`CSS ${vp.width}x${vp.height}@${dpr}`, '16/16 color samples');
 }
-for(const dpr of (headed?[1,2,3]:[2,3])){
+const frameFailures=[];
+for(const dpr of (headed?[2,3,1]:[2,3])){
  const dir=await mkdtemp(join(tmpdir(),'nexus-mobile-frame-'));
  let ctx,kasm;const vp={width:360,height:677};
  try{
@@ -52,5 +54,7 @@ for(const dpr of (headed?[1,2,3]:[2,3])){
   }
   await page.reload();await assertFull(page,cdp,headed?{width:360,height:512}:vp,dpr);
   assert.deepEqual(failures,[]);
- }finally{await ctx?.close();await kasm?.close();await rm(dir,{recursive:true,force:true});}
+ }catch(error){frameFailures.push(dpr);console.error('FAIL frame case DPR',dpr,error);}
+ finally{await ctx?.close();await kasm?.close();await rm(dir,{recursive:true,force:true});}
 }
+assert.deepEqual(frameFailures,[],'every density must fill the native frame');
