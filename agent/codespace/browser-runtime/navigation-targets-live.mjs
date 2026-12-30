@@ -31,12 +31,16 @@ try{
  assert(hosts.has('console.example.net')&&hosts.has('login.example.org'));
  if(headed){
  await popup.bringToFront();
- const human=humanInputController(ctx,{origins:[a],isOriginAllowed:o=>approved.has(o),allowAddressNavigation:true});
+ const id=async p=>{const session=await ctx.newCDPSession(p);try{return (await session.send('Target.getTargetInfo')).targetInfo.targetId;}finally{await session.detach();}};
+ const popupId=await id(popup),originalId=await id(original);
+ const until=Date.now()+5000;while(guard.activeTarget()!==popupId&&Date.now()<until)await new Promise(r=>setTimeout(r,25));
+ assert.equal(guard.activeTarget(),popupId);
+ const human=humanInputController(ctx,{origins:[a],isOriginAllowed:o=>approved.has(o),allowAddressNavigation:true,activeTarget:guard.activeTarget,observeTarget:guard.observeTarget});
  await human.request('takeover');
  assert.equal((await human.request('address')).displayAddress,c);
- await original.bringToFront();
+ await guard.activateTarget(originalId);
  assert.equal((await human.request('address')).displayAddress,a+'/');
- await popup.bringToFront();
+ await guard.activateTarget(popupId);
  assert.equal((await human.request('navigate_address',{url:a+'/manual'})).displayAddress,a+'/manual');
  assert.equal(popup.url(),a+'/manual');assert.equal(original.url(),a+'/');
  await human.request('release');
