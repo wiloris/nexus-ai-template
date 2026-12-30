@@ -10,7 +10,7 @@ export function publicNavigationOrigin(raw){
 const same=(a,b)=>a?.owner===b.owner&&a?.thread===b.thread&&a?.session===b.session;
 export function createNavigationPermissions({scope,initialOrigin,ttlMs=60000,now=Date.now,onGrant=()=>{},rules=new Map(),mode='review',maxAutoOrigins=16,maxResourceOrigins=64}={}){
  if(!scope||!scope.owner||!scope.thread||!scope.session||!publicNavigationOrigin(initialOrigin)||!['review','auto'].includes(mode)||!Number.isInteger(maxAutoOrigins)||maxAutoOrigins<1||maxAutoOrigins>64||!Number.isInteger(maxResourceOrigins)||maxResourceOrigins<1||maxResourceOrigins>128)throw Error('invalid_navigation_scope');
- scope=Object.freeze({...scope});const initial=publicNavigationOrigin(initialOrigin),sessionGrants=new Set([initial]),denied=new Set(),autoOrigins=new Set(),resourceOrigins=new Map();let pending=null,closed=false;
+ scope=Object.freeze({...scope});const initial=publicNavigationOrigin(initialOrigin),sessionGrants=new Set([initial]),denied=new Set(),autoOrigins=new Map(),resourceOrigins=new Map();let pending=null,closed=false;
  const safePending=()=>pending?{id:pending.id,origin:pending.origin,expiresAt:pending.expiresAt}:null;
  const finish=(p,allow)=>{if(pending!==p)return false;pending=null;clearTimeout(p.timer);p.resolve(allow);return true;};
  return {
@@ -21,8 +21,8 @@ export function createNavigationPermissions({scope,initialOrigin,ttlMs=60000,now
    // or change persistent rules. The controller's egress still checks DNS and
    // the browser retains its TLS/certificate verification. No secret approval.
    if(mode==='auto'){
-    if(autoOrigins.has(origin))return false; if(autoOrigins.size>=maxAutoOrigins)return false;autoOrigins.add(origin);
-    try{const revoke=await onGrant(origin);if(closed||rules.get(origin)==='deny'){if(typeof revoke==='function')await revoke();return false;}sessionGrants.add(origin);return true;}catch{return false;}
+    if(autoOrigins.has(origin))return await autoOrigins.get(origin);if(autoOrigins.size>=maxAutoOrigins)return false;
+    const job=(async()=>{try{const revoke=await onGrant(origin);if(closed||rules.get(origin)==='deny'){if(typeof revoke==='function')await revoke();return false;}sessionGrants.add(origin);return true;}catch{return false;}})();autoOrigins.set(origin,job);return await job;
    }
    if(pending)return false;
    return new Promise(resolve=>{const p={id:randomBytes(16).toString('hex'),origin,expiresAt:now()+ttlMs,resolve};pending=p;p.timer=setTimeout(()=>finish(p,false),ttlMs);p.timer.unref?.();});
@@ -48,8 +48,13 @@ export function createNavigationPermissions({scope,initialOrigin,ttlMs=60000,now
 // before any navigation. Popups/other targets require their own guard and parent
 // egress remains fail-closed until that guard is bound. Subresources are not
 // user prompts; the egress broker grants exact checked public resource origins.
-export async function attachDocumentPermissionGuard(page,{permissions,continueRequest,failRequest}={}){
- const cdp=await page.context().newCDPSession(page);let disposed=false;const {frameTree}=await cdp.send('Page.getFrameTree');const rootFrame=frameTree.frame.id;
+export async function attachDocumentPermissionGuard(page,options={}){
+ const cdp=await page.context().newCDPSession(page);
+ return await attachDocumentPermissionSession(cdp,options);
+}
+export async function attachDocumentPermissionSession(cdp,{permissions,continueRequest,failRequest,ownPermissions=true,detach=true,rootFrameId=null}={}){
+ let disposed=false;
+ const rootFrame=rootFrameId??(await cdp.send('Page.getFrameTree')).frameTree.frame.id;
  const resume=continueRequest??(id=>cdp.send('Fetch.continueRequest',{requestId:id}));const fail=failRequest??(id=>cdp.send('Fetch.failRequest',{requestId:id,errorReason:'BlockedByClient'}));
  let admitted=false;const resourceCache=new Map();let queue=Promise.resolve();
  const resource=async raw=>{const origin=publicNavigationOrigin(raw);if(!origin||!admitted||!permissions.requestResource)return false;if(resourceCache.has(origin))return resourceCache.get(origin);const work=queue.then(()=>permissions.requestResource(origin));queue=work.catch(()=>false);resourceCache.set(origin,work);return work;};
@@ -59,5 +64,5 @@ export async function attachDocumentPermissionGuard(page,{permissions,continueRe
  // Network.ResourceType values are not accepted as Fetch filter enums.
  if(permissions.requestResource)patterns.push({urlPattern:'https://*',requestStage:'Request'});
  cdp.on('Fetch.requestPaused',listener);await cdp.send('Fetch.enable',{patterns});
- return {cdp,async dispose(){disposed=true;permissions.close();cdp.off('Fetch.requestPaused',listener);try{await cdp.send('Fetch.disable');}catch{}await cdp.detach().catch(()=>{});}};
+ return {cdp,async dispose(){disposed=true;if(ownPermissions)permissions.close();cdp.off('Fetch.requestPaused',listener);try{await cdp.send('Fetch.disable');}catch{}if(detach)await cdp.detach().catch(()=>{});}};
 }
