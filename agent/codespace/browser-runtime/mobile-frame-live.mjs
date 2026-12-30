@@ -27,7 +27,7 @@ async function readFrame(page,cdp){
  },data);
 }
 async function assertFull(page,cdp,vp,dpr){
- try{await page.waitForFunction(({vp,dpr})=>innerWidth===vp.width&&innerHeight===vp.height&&Math.abs(devicePixelRatio-dpr)<0.001&&navigator.maxTouchPoints===5,{vp,dpr},{timeout:5000});}
+ try{await page.waitForFunction(({vp,dpr})=>Math.abs(innerWidth-vp.width)<=1&&Math.abs(innerHeight-vp.height)<=1&&screen.width===vp.width&&screen.height===vp.height&&Math.abs(devicePixelRatio-dpr)<0.001&&navigator.maxTouchPoints===5,{vp,dpr},{timeout:5000});}
  catch(error){console.error('Observed mobile metrics',JSON.stringify(await page.evaluate(()=>({innerWidth,innerHeight,dpr:devicePixelRatio,screenWidth:screen.width,screenHeight:screen.height,touch:navigator.maxTouchPoints,scale:visualViewport.scale}))), 'expected',JSON.stringify({vp,dpr}));throw error;}
  const expected={width:Math.ceil(vp.width*dpr),height:Math.ceil(vp.height*dpr),samples:[]};
  for(let y=0;y<4;y++)for(let x=0;x<4;x++)expected.samples.push(colors[(y>=2?2:0)+(x>=2?1:0)]);
